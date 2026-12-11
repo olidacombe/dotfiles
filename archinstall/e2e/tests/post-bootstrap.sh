@@ -46,7 +46,7 @@ check "pacfile-core packages installed" all_pkgs_from "$SRC/pacfile-core"
 check "pacfile-full packages installed" all_pkgs_from "$SRC/pacfile-full"
 warn  "yayfile-core packages installed" all_pkgs_from "$SRC/yayfile-core"
 warn  "yayfile-full packages installed" all_pkgs_from "$SRC/yayfile-full"
-check "sddm astronaut theme configured" grep -q 'Current=sddm-astronaut-theme' /etc/sddm.conf
+check "sddm astronaut theme configured" bash -c "grep -qx '\[Theme\]' /etc/sddm.conf && grep -qx 'Current=sddm-astronaut-theme' /etc/sddm.conf"
 
 section "toolchains"
 check "mise installed" command -v mise

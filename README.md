@@ -1,8 +1,16 @@
 # Quickstart
 
 ```zsh
-sh -c "$(curl -fsLS https://github.com/olidacombe/dotfiles/raw/main/bootstrap.sh)"
+zsh -c "$(curl -fsLS https://github.com/olidacombe/dotfiles/raw/main/bootstrap.sh)"
 ```
+
+- **zsh, not `sh`:** the script is zsh-only. `sh -c` would ignore its shebang
+  and run it under bash or dash.
+- **Not `curl … | zsh`:** the script would then be read from stdin, so its
+  prompts would read the script itself, and a cut-off download would run half a
+  script.
+- **Install zsh first where needed:** macOS and the archinstall image ship zsh.
+  On Debian/Ubuntu run `sudo apt install zsh` first.
 
 It asks for your login password once. That password is used for sudo and as
 the passphrase of the generated GPG key, which pam-gnupg unlocks at login.

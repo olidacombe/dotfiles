@@ -1,5 +1,12 @@
 #!/usr/bin/env zsh
 
+# zsh only. `sh -c "$(curl …)"` ignores the shebang above, so check before any
+# zsh syntax is reached (this line must stay POSIX: sh/dash run it first).
+if [ -z "${ZSH_VERSION:-}" ]; then
+    echo 'bootstrap.sh needs zsh: zsh -c "$(curl -fsLS https://github.com/olidacombe/dotfiles/raw/main/bootstrap.sh)"' >&2
+    exit 1
+fi
+
 set -euo pipefail
 
 GH_USER=olidacombe
@@ -147,9 +154,9 @@ function setup_sddm_theme() {
         popd
     fi
     sudo cp -r /usr/share/sddm/themes/sddm-astronaut-theme/Fonts/* /usr/share/fonts/
-    echo "[Theme]\nCurrent=sddm-astronaut-theme" | sudo tee /etc/sddm.conf
+    printf '[Theme]\nCurrent=sddm-astronaut-theme\n' | sudo tee /etc/sddm.conf
     sudo mkdir -p /etc/sddm.conf.d
-    echo "[General]\nInputMethod=qtvirtualkeyboard" | sudo tee /etc/sddm.conf.d/virtualkbd.conf
+    printf '[General]\nInputMethod=qtvirtualkeyboard\n' | sudo tee /etc/sddm.conf.d/virtualkbd.conf
 }
 
 # One password prompt for the whole run.
