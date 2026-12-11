@@ -16,6 +16,14 @@ make e2e-stop
 
 Later stages reuse snapshots, so you can iterate on tests or `bootstrap.sh` without reinstalling.
 
+The snapshots are a chain of read-only, zstd-compressed qcow2 layers:
+`installed.qcow2` ← `bootstrapped.qcow2` ← `disk.qcow2`.
+- `disk.qcow2` is a scratch layer created for each boot and deleted afterwards. Set `E2E_KEEP_SCRATCH=1` to keep it.
+- Package and build caches are dropped and the filesystem is trimmed before snapshotting.
+- Re-running `install` throws away both snapshots.
+
+Typical size of `out/` is about 10 GB.
+
 ## How it stays hands-off
 - **The ISO under test is the one you burn.** QEMU passes systemd credentials in as SMBIOS OEM strings. `ssh.authorized_keys.root` gives the harness root SSH into the live ISO. `e2e.autorun` makes `/root/.zprofile` (`../autorun.sh`) run `guest/live-install.sh` instead of the interactive flow. Real hardware has neither credential.
 - **Test-only differences in the installed system** are kept in `guest/config-overlay.jq`:

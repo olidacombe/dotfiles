@@ -86,7 +86,7 @@ start_vm() {
         -machine q35,accel=kvm -cpu host -smp "$VM_CPUS" -m "$VM_MEM" \
         -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
         -drive if=pflash,format=raw,file="$OUT/OVMF_VARS.fd" \
-        -drive file="$OUT/disk.qcow2",if=none,id=hdd0,format=qcow2,discard=unmap,cache=unsafe \
+        -drive file="$OUT/disk.qcow2",if=none,id=hdd0,format=qcow2,discard=unmap,detect-zeroes=unmap,cache=unsafe \
         -device virtio-blk-pci,drive=hdd0,bootindex=2 \
         -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
         -device virtio-net-pci,netdev=n0 \
