@@ -23,7 +23,12 @@ E2E_USER="${E2E_USER:-$USER}"
 INSTALL_TIMEOUT="${E2E_INSTALL_TIMEOUT:-3600}"
 BOOTSTRAP_TIMEOUT="${E2E_BOOTSTRAP_TIMEOUT:-10800}"
 
-cleanup() { stop_serving; vm_alive && { warn "cleaning up running VM"; stop_vm; } ; return 0; }
+cleanup() {
+    stop_serving
+    vm_alive && { warn "cleaning up running VM"; stop_vm; }
+    [ -n "${E2E_KEEP_SCRATCH:-}" ] || rm -f "$OUT/disk.qcow2"   # per-boot scratch layer
+    return 0
+}
 trap cleanup EXIT
 
 # ---------------------------------------------------------------- build
@@ -58,7 +63,7 @@ stage_install() {
     local iso; iso=$(latest_iso)
     log "installing from $(basename "$iso")"
     rm -rf "$OUT/install"; mkdir -p "$OUT/install"
-    rm -f "$OUT"/installed.* "$OUT"/bootstrapped.* "$OUT/disk.qcow2"
+    rm -f "$OUT"/installed.* "$OUT"/bootstrapped.* "$OUT/disk.qcow2" "$OUT/OVMF_VARS.fd"
     qemu-img create -q -f qcow2 "$OUT/disk.qcow2" "$DISK_SIZE"
     cp "$OVMF_VARS" "$OUT/OVMF_VARS.fd"
 
@@ -86,15 +91,28 @@ stage_install() {
 }
 
 # ---------------------------------------------------------------- snapshots
-snapshot() {  # freeze current disk + vars as <name>
-    qemu-img convert -O qcow2 "$OUT/disk.qcow2" "$OUT/$1.qcow2"
-    cp "$OUT/OVMF_VARS.fd" "$OUT/$1.vars"
-    log "snapshot: $1"
+# A chain of qcow2 layers, each read-only once taken:
+#   installed.qcow2 <- bootstrapped.qcow2 <- disk.qcow2 (scratch, per boot)
+# Backing paths are relative, so out/ can be moved.
+# Layers are zstd-compressed (seconds to write; guest writes land in the
+# uncompressed scratch layer, so it costs nothing at runtime).
+snapshot() {  # snapshot <name> [parent] : freeze the scratch disk (+ vars) as <name>
+    local name=$1 parent=${2:-} backing=()
+    [ -n "$parent" ] && backing=(-B "$parent.qcow2" -F qcow2)
+    rm -f "$OUT/$name.qcow2" "$OUT/$name.vars"
+    ( cd "$OUT" && qemu-img convert -m 16 -W -c -O qcow2 -o compression_type=zstd \
+        "${backing[@]}" disk.qcow2 "$name.qcow2" ) || die "snapshot $name failed"
+    rm -f "$OUT/disk.qcow2"
+    cp "$OUT/OVMF_VARS.fd" "$OUT/$name.vars"
+    chmod a-w "$OUT/$1.qcow2" "$OUT/$1.vars"
+    log "snapshot: $1 ($(du -h "$OUT/$1.qcow2" | cut -f1) on disk)"
 }
 from_snapshot() {  # fresh writable overlay on top of <name>
     [ -f "$OUT/$1.qcow2" ] || die "no '$1' snapshot; run the earlier stage first"
-    qemu-img create -q -f qcow2 -b "$OUT/$1.qcow2" -F qcow2 "$OUT/disk.qcow2"
+    rm -f "$OUT/disk.qcow2"
+    qemu-img create -q -f qcow2 -b "$1.qcow2" -F qcow2 "$OUT/disk.qcow2"
     cp "$OUT/$1.vars" "$OUT/OVMF_VARS.fd"
+    chmod u+w "$OUT/OVMF_VARS.fd"
 }
 boot_installed() {  # <snapshot> <stage>
     from_snapshot "$1"
@@ -176,8 +194,15 @@ stage_bootstrap() {
     vm_ssh "$E2E_USER" "${shim_env[@]}" bash -s remove < "$E2E_DIR/guest/bootstrap-shims.sh" \
         || warn "could not remove bootstrap shims"
     vm_scp_from "$E2E_USER" bootstrap.log "$OUT/bootstrap.log" || warn "no bootstrap.log"
+
+    # Keep the snapshot small: package/build caches are throwaway, and trimming
+    # hands freed blocks back to the qcow2 (virtio-blk + discard=unmap).
+    log "dropping package caches and trimming before snapshot"
+    printf '%s\n' "$E2E_PASSWORD" | vm_ssh "$E2E_USER" \
+        "rm -rf ~/.cache/yay ~/.cache/go-build && sudo -S -p '' sh -c 'rm -rf /var/cache/pacman/pkg/* && sync && fstrim -v /'" \
+        || warn "cache cleanup failed"
     stop_vm "$E2E_USER"
-    snapshot bootstrapped
+    snapshot bootstrapped installed
 }
 
 graphical_session_up() {
