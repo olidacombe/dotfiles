@@ -4,6 +4,20 @@
 sh -c "$(curl -fsLS https://github.com/olidacombe/dotfiles/raw/main/bootstrap.sh)"
 ```
 
+It asks for your login password once. That password is used for sudo and as
+the passphrase of the generated GPG key, which pam-gnupg unlocks at login.
+
+- **The root phase:** all package/PAM/SDDM work happens first. A temporary
+  `/etc/sudoers.d/zz_bootstrap_ticket` sets `timestamp_type=global`, so yay and
+  makepkg share the one ticket.
+- **After the root phase:** the drop-in and ticket are removed before anything
+  user-level (chezmoi apply, mise, ghcup, nvim) runs.
+- **If the drop-in is left behind:** it isn't passwordless sudo. A root timer
+  removes it after `BOOTSTRAP_SUDO_MAX` seconds (default 6h), and the next run
+  cleans it up too.
+- **Unattended runs:** `BOOTSTRAP_PASSWORD_FILE=path` reads the password from a
+  file (keep it `0600`) and deletes it.
+
 ## lazy-mise
 
 Dev tools are managed by [mise](https://mise.jdx.dev), declared in

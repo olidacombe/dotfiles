@@ -16,7 +16,8 @@ check_eq "system finished booting cleanly" running systemctl is-system-running
 warn     "no failed units" bash -c '[ -z "$(systemctl --failed --no-legend)" ] || { systemctl --failed --no-legend; false; }'
 check    "sddm active" unit_active sddm
 check_eq "login shell is zsh" /usr/bin/zsh bash -c "realpath \"\$(getent passwd $U | cut -d: -f7)\""
-check    "e2e sudo shim removed" test ! -e /etc/sudoers.d/99-e2e-bootstrap
+check    "bootstrap's temporary sudoers drop-in removed" bash -c "printf '%s\n' \"\$E2E_PASSWORD\" | sudo -S -k -p '' test ! -e /etc/sudoers.d/zz_bootstrap_ticket"
+check    "bootstrap password file consumed" test ! -e "$H/.bootstrap-password"
 check    "sudo still requires a password" bash -c '! sudo -n -k true 2>/dev/null'
 check    "sudo works with the password" bash -c "printf '%s\n' \"\$E2E_PASSWORD\" | sudo -S -k -p '' true"
 
@@ -34,7 +35,8 @@ check "pam-gnupg wired into PAM" grep -rq pam_gnupg.so /etc/pam.d
 check_eq "~/.pam-gnupg holds the encryption subkey keygrip" \
     "$(gpg -K --with-keygrip "$E2E_EMAIL" 2>/dev/null | grep -A1 '\[E\]$' | awk '/Keygrip =/ { print $3 }')" \
     cat "$H/.pam-gnupg"
-check "test pinentry shim removed" test ! -e "$H/.e2e"
+check "gpg passphrase is the login password (pam-gnupg)" bash -c \
+    "gpgconf --kill gpg-agent; echo t | gpg --batch --pinentry-mode loopback --passphrase-fd 3 -u '$E2E_EMAIL' --clearsign 3<<< \"\$E2E_PASSWORD\" >/dev/null"
 check "gpg-agent uses the real pinentry" grep -qx 'pinentry-program /usr/bin/pinentry' "$H/.gnupg/gpg-agent.conf"
 
 section "packages"

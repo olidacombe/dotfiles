@@ -161,11 +161,14 @@ stage_bootstrap() {
     boot_installed installed bootstrap
     pre_tests || die "pre-bootstrap tests failed; not running bootstrap"
 
-    local shim_env=(env "E2E_PASSWORD='$E2E_PASSWORD'" "FAKE_PINENTRY=$(printf '%q' "$(cat "$E2E_DIR/guest/fake-pinentry.sh")")")
-    vm_ssh "$E2E_USER" "${shim_env[@]}" bash -s install < "$E2E_DIR/guest/bootstrap-shims.sh" \
-        || die "could not install bootstrap shims"
-
-    local boot_env="BOOTSTRAP_EMAIL='$E2E_EMAIL'"
+    # The password file stands in for typing the password at bootstrap.sh's one
+    # prompt (it goes over ssh stdin, so it never appears in argv or env, and
+    # bootstrap.sh deletes it once read). Nothing else is shimmed: any further sudo
+    # or pinentry prompt would hang on the tty and fail the stage by timeout.
+    printf '%s\n' "$E2E_PASSWORD" \
+        | vm_ssh "$E2E_USER" 'umask 077 && cat > ~/.bootstrap-password' \
+        || die "could not write bootstrap password file"
+    local boot_env="BOOTSTRAP_EMAIL='$E2E_EMAIL' BOOTSTRAP_PASSWORD_FILE=/home/$E2E_USER/.bootstrap-password"
     if [ "$E2E_DOTFILES" = local ]; then
         serve_dotfiles
         # Only divergence from a real first login: where .zshrc curls bootstrap.sh
@@ -191,8 +194,6 @@ stage_bootstrap() {
     wait_for "bootstrap background jobs" 1800 bootstrap_settled
     stop_serving
 
-    vm_ssh "$E2E_USER" "${shim_env[@]}" bash -s remove < "$E2E_DIR/guest/bootstrap-shims.sh" \
-        || warn "could not remove bootstrap shims"
     vm_scp_from "$E2E_USER" bootstrap.log "$OUT/bootstrap.log" || warn "no bootstrap.log"
 
     # Keep the snapshot small: package/build caches are throwaway, and trimming
