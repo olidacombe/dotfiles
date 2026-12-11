@@ -35,7 +35,11 @@ Typical size of `out/` is about 10 GB.
   - the live ISO: SSH, then `/root/e2e/status`
   - the installed system: SSH, then `systemctl is-system-running --wait`
   - the desktop: a `loginctl` wayland session running Hyprland
-- **During `bootstrap.sh`:** a `0600` `BOOTSTRAP_PASSWORD_FILE`, written over ssh stdin, stands in for typing the password at its single prompt. Nothing else is shimmed, so any further sudo or pinentry prompt hangs and fails the stage. The post tests check that the password file was consumed, that bootstrap's sudoers drop-in is gone, and that the gpg passphrase is the login password.
+- **During `bootstrap.sh` only:**
+  - a `0600` `BOOTSTRAP_PASSWORD_FILE` stands in for typing the password at its up-front prompt (sudo + gpg passphrase)
+  - a sudoers `!authenticate` shim stands in for answering any later sudo re-prompts from yay/makepkg
+
+  Both are written over ssh stdin. The post tests check that the password file was consumed, that no sudoers drop-ins are left, and that the gpg passphrase is the login password.
 - **Where dotfiles come from:**
   - `E2E_DOTFILES=local` (default): a snapshot of this working tree, including uncommitted and untracked files. It is served from the host over git:// and http, via `BOOTSTRAP_REPO` and a rewritten `.zshrc` URL.
   - `E2E_DOTFILES=github`: tests exactly what a real machine pulls (`main`).

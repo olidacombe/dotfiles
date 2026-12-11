@@ -12,17 +12,13 @@ zsh -c "$(curl -fsLS https://github.com/olidacombe/dotfiles/raw/main/bootstrap.s
 - **Install zsh first where needed:** macOS and the archinstall image ship zsh.
   On Debian/Ubuntu run `sudo apt install zsh` first.
 
-It asks for your login password once. That password is used for sudo and as
-the passphrase of the generated GPG key, which pam-gnupg unlocks at login.
+It asks for your login password up front. That password is used for sudo and
+as the passphrase of the generated GPG key, which pam-gnupg unlocks at login.
 
-- **The root phase:** all package/PAM/SDDM work happens first. A temporary
-  `/etc/sudoers.d/zz_bootstrap_ticket` sets `timestamp_type=global`, so yay and
-  makepkg share the one ticket.
-- **After the root phase:** the drop-in and ticket are removed before anything
-  user-level (chezmoi apply, mise, ghcup, nvim) runs.
-- **If the drop-in is left behind:** it isn't passwordless sudo. A root timer
-  removes it after `BOOTSTRAP_SUDO_MAX` seconds (default 6h), and the next run
-  cleans it up too.
+- **The root phase comes first:** all package/AUR/PAM/SDDM work. If yay or
+  makepkg asks for the password again, it happens here, early in the run.
+- **After the root phase:** the sudo ticket is dropped. Nothing user-level
+  (chezmoi apply, mise, ghcup, nvim) needs a password, so you can walk away.
 - **Unattended runs:** `BOOTSTRAP_PASSWORD_FILE=path` reads the password from a
   file (keep it `0600`) and deletes it.
 

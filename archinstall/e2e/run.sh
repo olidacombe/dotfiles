@@ -156,18 +156,26 @@ bootstrap_settled() {  # background jobs bootstrap.sh disowned have finished
     ! vm_ssh "$E2E_USER" 'pgrep -u "$USER" -f "nvim --headless|brew bundle|cargo binstall" >/dev/null'
 }
 
+E2E_SUDO_SHIM=/etc/sudoers.d/99-e2e-bootstrap
+
 stage_bootstrap() {
     snapshot_user
     boot_installed installed bootstrap
     pre_tests || die "pre-bootstrap tests failed; not running bootstrap"
 
-    # The password file stands in for typing the password at bootstrap.sh's one
-    # prompt (it goes over ssh stdin, so it never appears in argv or env, and
-    # bootstrap.sh deletes it once read). Nothing else is shimmed: any further sudo
-    # or pinentry prompt would hang on the tty and fail the stage by timeout.
+    # Stand-ins for a human at the keyboard, both fed over ssh stdin so the
+    # password never appears in argv or env:
+    #   - the password file answers bootstrap.sh's up-front prompt (it's the gpg
+    #     passphrase); bootstrap.sh deletes it once read
+    #   - a sudoers `!authenticate` shim answers the sudo re-prompts that yay and
+    #     makepkg can still raise during the root phase. Removed afterwards.
     printf '%s\n' "$E2E_PASSWORD" \
         | vm_ssh "$E2E_USER" 'umask 077 && cat > ~/.bootstrap-password' \
         || die "could not write bootstrap password file"
+    printf '%s\n' "$E2E_PASSWORD" | vm_ssh "$E2E_USER" "sudo -S -p '' sh -c \
+        'echo \"Defaults:\$SUDO_USER !authenticate\" > $E2E_SUDO_SHIM.tmp && chmod 440 $E2E_SUDO_SHIM.tmp \
+         && visudo -cf $E2E_SUDO_SHIM.tmp >/dev/null && mv $E2E_SUDO_SHIM.tmp $E2E_SUDO_SHIM'" \
+        || die "could not install e2e sudo shim"
     local boot_env="BOOTSTRAP_EMAIL='$E2E_EMAIL' BOOTSTRAP_PASSWORD_FILE=/home/$E2E_USER/.bootstrap-password"
     if [ "$E2E_DOTFILES" = local ]; then
         serve_dotfiles
@@ -194,6 +202,7 @@ stage_bootstrap() {
     wait_for "bootstrap background jobs" 1800 bootstrap_settled
     stop_serving
 
+    vm_ssh "$E2E_USER" "sudo -n rm -f $E2E_SUDO_SHIM" || warn "could not remove e2e sudo shim"
     vm_scp_from "$E2E_USER" bootstrap.log "$OUT/bootstrap.log" || warn "no bootstrap.log"
 
     # Keep the snapshot small: package/build caches are throwaway, and trimming

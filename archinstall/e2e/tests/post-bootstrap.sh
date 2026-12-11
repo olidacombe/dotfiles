@@ -16,7 +16,7 @@ check_eq "system finished booting cleanly" running systemctl is-system-running
 warn     "no failed units" bash -c '[ -z "$(systemctl --failed --no-legend)" ] || { systemctl --failed --no-legend; false; }'
 check    "sddm active" unit_active sddm
 check_eq "login shell is zsh" /usr/bin/zsh bash -c "realpath \"\$(getent passwd $U | cut -d: -f7)\""
-check    "bootstrap's temporary sudoers drop-in removed" bash -c "printf '%s\n' \"\$E2E_PASSWORD\" | sudo -S -k -p '' test ! -e /etc/sudoers.d/zz_bootstrap_ticket"
+check    "no bootstrap/e2e sudoers drop-ins left" bash -c "printf '%s\n' \"\$E2E_PASSWORD\" | sudo -S -k -p '' sh -c '! ls /etc/sudoers.d/zz_bootstrap_* /etc/sudoers.d/99-e2e-bootstrap 2>/dev/null | grep -q .'"
 check    "bootstrap password file consumed" test ! -e "$H/.bootstrap-password"
 check    "sudo still requires a password" bash -c '! sudo -n -k true 2>/dev/null'
 check    "sudo works with the password" bash -c "printf '%s\n' \"\$E2E_PASSWORD\" | sudo -S -k -p '' true"

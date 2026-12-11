@@ -159,23 +159,15 @@ function setup_sddm_theme() {
     printf '[General]\nInputMethod=qtvirtualkeyboard\n' | sudo tee /etc/sddm.conf.d/virtualkbd.conf
 }
 
-# One password prompt for the whole run.
+# Password prompts happen up front, then you can walk away.
 #
 # The login password is asked for once (or read from BOOTSTRAP_PASSWORD_FILE,
-# which is deleted after it's read) and used for:
-#   - sudo: a temporary drop-in sets `timestamp_type=global`, and a keep-alive
-#     refreshes the ticket. The default per-tty ticket is not enough, because
-#     yay/makepkg and other children without the tty fall outside it and prompt again.
-#     sudo still authenticates as normal: the drop-in only changes which processes
-#     share the ticket. If it is left behind (kill -9, power loss), tickets still
-#     expire and are cleared at boot, so passwordless root is never left lying around.
-#   - gpg: the passphrase for the new key, via loopback pinentry. It has to be the
-#     login password for pam-gnupg anyway.
-# Root work is grouped into one phase, then sudo_release drops the drop-in and the
-# ticket before chezmoi, mise, ghcup and nvim run. A root-owned timer removes
-# the drop-in anyway after BOOTSTRAP_SUDO_MAX seconds (default 6h).
-BOOTSTRAP_SUDOERS=/etc/sudoers.d/zz_bootstrap_ticket    # no '.': sudo skips those
-BOOTSTRAP_SUDO_TIMER_PID=/var/run/bootstrap-sudo-expire.pid
+# which is deleted after it's read). It's used to start a sudo ticket that a
+# keep-alive refreshes, and as the gpg passphrase (via loopback pinentry; it has
+# to be the login password for pam-gnupg anyway). sudo is left at its defaults:
+# some tools (yay/makepkg) may still ask again, but every sudo user is in the root
+# phase near the top of the script. After it, sudo_release ends the ticket and
+# nothing later (chezmoi apply, mise, ghcup, nvim) needs a password.
 BOOTSTRAP_SUDO_ACTIVE=
 BOOTSTRAP_KEEPALIVE_PID=
 
@@ -203,21 +195,30 @@ function sudo_with_password() {
     printf '%s\n' "$BOOTSTRAP_PASSWORD" | sudo -S -p '' "$@"
 }
 
-# Remove a drop-in and expiry timer left by an earlier run that was killed.
-function sudo_clear_stale() {
-    sudo sh -c '
-        rm -f "$1" "$1.tmp"
-        [ -f "$2" ] && kill "$(cat "$2")" 2>/dev/null
-        rm -f "$2"
-        exit 0' sh "$BOOTSTRAP_SUDOERS" "$BOOTSTRAP_SUDO_TIMER_PID"
+# Earlier versions of this script installed sudoers drop-ins (one NOPASSWD, one
+# timestamp_type=global) and a root timer to expire them. Remove any that a
+# killed run left behind. Args go to sudo (`-n`: only if no password is needed).
+function sudo_clear_legacy() {
+    sudo "$@" sh -c '
+        rm -f /etc/sudoers.d/zz_bootstrap_nopasswd /etc/sudoers.d/zz_bootstrap_ticket \
+              /etc/sudoers.d/zz_bootstrap_ticket.tmp /etc/sudoers.d/zz_bootstrap_nopasswd.tmp
+        p=/var/run/bootstrap-sudo-expire.pid
+        [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null
+        rm -f "$p"
+        exit 0'
 }
 
 function sudo_acquire() {
+    # before the NOPASSWD check: gpg wants the password even when sudo doesn't
+    read_password_file
+    # also before it: a leftover NOPASSWD drop-in would pass that check, and then
+    # never be removed. If sudo needs a password, this fails quietly and the
+    # cleanup after authenticating handles it.
+    sudo_clear_legacy -n 2>/dev/null || true
     # -k: ignore any cached ticket, so this only passes for real NOPASSWD (gitpod, CI)
     if sudo -n -k true 2>/dev/null; then
         return 0
     fi
-    read_password_file
     # Drop any cached ticket so the password below is really checked (it also
     # becomes the gpg passphrase). Not `-k -v`: that checks without saving a ticket.
     sudo -K
@@ -234,50 +235,22 @@ function sudo_acquire() {
         [ "$tries" -ge 3 ] && { echo "sudo authentication failed"; exit 1; }
         echo "sorry, try again"
     done
-
-    sudo_clear_stale
     BOOTSTRAP_SUDO_ACTIVE=1
-    printf 'Defaults:%s timestamp_type=global\n' "$(id -un)" | sudo tee "${BOOTSTRAP_SUDOERS}.tmp" > /dev/null
-    sudo chmod 440 "${BOOTSTRAP_SUDOERS}.tmp"
-    if ! sudo visudo -cf "${BOOTSTRAP_SUDOERS}.tmp" > /dev/null; then
-        sudo rm -f "${BOOTSTRAP_SUDOERS}.tmp"
-        echo "WARN could not install sudoers drop-in; yay may ask for the password again"
-        return 0
-    fi
-    # Backstop, as root so it survives this script being killed: remove the
-    # drop-in after BOOTSTRAP_SUDO_MAX seconds whatever happens.
-    sudo -b sh -c '
-        trap "" HUP
-        echo $$ > "$2"
-        sleep "$3"
-        rm -f "$1" "$2"' sh "$BOOTSTRAP_SUDOERS" "$BOOTSTRAP_SUDO_TIMER_PID" "${BOOTSTRAP_SUDO_MAX:-21600}" \
-        < /dev/null > /dev/null 2>&1
-    sudo mv "${BOOTSTRAP_SUDOERS}.tmp" "$BOOTSTRAP_SUDOERS"
-    # the existing ticket is per-tty; with the drop-in in place sudo wants a
-    # global one, so authenticate once more (no prompt: we still hold the password)
-    sudo_with_password -v
-    # keep the ticket fresh while the root phase runs (it stops when we exit)
+    sudo_clear_legacy
+    # keep the ticket fresh through the root phase (it stops when we exit)
     while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null || true; sleep 60; done & disown
     BOOTSTRAP_KEEPALIVE_PID=$!
 }
 
-# End the root phase: drop the drop-in, expiry timer, keep-alive and ticket.
+# End the root phase: stop the keep-alive and remove the ticket.
 # Called directly once root work is done, and from the EXIT trap as a fallback.
 function sudo_release() {
     [ -n "$BOOTSTRAP_SUDO_ACTIVE" ] || return 0
     BOOTSTRAP_SUDO_ACTIVE=
     [ -n "$BOOTSTRAP_KEEPALIVE_PID" ] && kill "$BOOTSTRAP_KEEPALIVE_PID" 2>/dev/null
     BOOTSTRAP_KEEPALIVE_PID=
-    if sudo -n sh -c '
-        rm -f "$1"
-        [ -f "$2" ] && kill "$(cat "$2")" 2>/dev/null
-        rm -f "$2"
-        exit 0' sh "$BOOTSTRAP_SUDOERS" "$BOOTSTRAP_SUDO_TIMER_PID" 2>/dev/null; then
-        echo "root phase done: sudo drop-in removed"
-    else
-        echo "WARN could not remove $BOOTSTRAP_SUDOERS (the expiry timer will)"
-    fi
-    sudo -K   # remove the ticket itself; no root needed
+    sudo -K   # no root needed
+    echo "root phase done: sudo ticket dropped, no more password prompts"
 }
 
 sudo_acquire
@@ -409,8 +382,9 @@ function chezmoi_apply() {
 # |  _ <| |_| | |_| || |   |  __/|  _  |/ ___ \ ___) | |___
 # |_| \_\\___/ \___/ |_|   |_|   |_| |_/_/   \_\____/|_____|
 #
-# Everything that needs sudo goes between here and sudo_release. AUR builds run
-# while the ticket is live: yay can't install what it builds otherwise.
+# Everything that needs sudo goes between here and sudo_release, so any password
+# prompt comes early in the run. AUR builds happen here too, because yay needs
+# sudo to install what it builds; `--sudoloop` keeps its ticket alive between builds.
 
 # `mise run bootstrap-packages` installs everything in conf.d/20-packages.toml,
 # i.e. the non-dev-tool packages, without any package-manager-specific shell code.
@@ -441,11 +415,11 @@ else
             fi
             if is_gitpod; then
                 pac_install $( strip_comment pacfile-core )
-                yay -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None $( strip_comment yayfile-core )
+                yay -S --needed --noconfirm --sudoloop --answerclean None --answerdiff None --answeredit None $( strip_comment yayfile-core )
             else
                 pac_install $( strip_comment pacfile-{core,full} )
                 # FIXME
-                yay -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None \
+                yay -S --needed --noconfirm --sudoloop --answerclean None --answerdiff None --answeredit None \
                     $( strip_comment yayfile-{core,full} ) || echo "WARN some AUR packages failed"
                 setup_pam
                 setup_sddm_theme
